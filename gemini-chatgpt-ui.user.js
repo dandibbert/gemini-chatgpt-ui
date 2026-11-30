@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         gemini-chatgpt-ui
 // @namespace    https://github.com/dandibbert/gemini-chatgpt-ui
-// @version      0.3.0
-// @description  Restyle Google Gemini web UI to look and feel like ChatGPT (clean layout, typography, 768px column, compact bubbles, ChatGPT sidebar & composer, dark/light support)
+// @version      0.3.1
+// @description  Restyle Google Gemini web UI to look and feel like ChatGPT (clean layout, typography, 768px column, compact bubbles, ChatGPT sidebar & composer, dark/light support). Keep built-in tools on in AI Studio Playground.
 // @author       dandibbert
 // @match        https://gemini.google.com/*
+// @match        https://aistudio.google.com/*
 // @run-at       document-start
 // @noframes
 // @grant        none
@@ -15,6 +16,11 @@
 // ==/UserScript==
 
 (() => {
+  if (location.hostname === "aistudio.google.com") {
+    keepStudioToolsEnabled();
+    return;
+  }
+
   const STYLE_ID = "cg-gemini-style";
   const HEADER_ID = "cg-chatgpt-header";
   const STORAGE_WIDE = "cg_gemini_wide_mode";
@@ -1393,6 +1399,66 @@ back-to-bottom-fab button.back-to-bottom-fab {
       synchronizingSelection = false;
       maybeSyncSelection();
     });
+  }
+
+  function keepStudioToolsEnabled() {
+    const playground = /^\/(?:u\/\d+\/)?prompts(?:\/|$)/;
+    const tools = ["codeExecutionTooltip", "searchAsAToolTooltip", "browseAsAToolTooltip"];
+    const attempted = new Set();
+    let settings = null;
+    let context = "";
+    let frame = 0;
+
+    function reconcile() {
+      frame = 0;
+      const panel = playground.test(location.pathname) ? document.querySelector("ms-run-settings") : null;
+      const model = panel?.querySelector('ms-model-selector [data-test-id="model-name"]')?.textContent.trim();
+      const nextContext = `${location.pathname}${location.search}|${model ?? ""}`;
+      if (panel !== settings || nextContext !== context) attempted.clear();
+      settings = panel;
+      context = nextContext;
+      if (!settings) return;
+
+      let hasOffTool = false;
+      for (const tool of tools) {
+        const button = settings.querySelector(`[data-test-id="${tool}"] button[role="switch"]`);
+        if (!button || button.disabled || button.getAttribute("aria-disabled") === "true" ||
+            button.getAttribute("aria-checked") !== "false") continue;
+
+        hasOffTool = true;
+        // Incompatible or rejected switches must not trigger an endless series of clicks.
+        if (attempted.has(tool)) continue;
+        attempted.add(tool);
+        button.click();
+      }
+      if (!hasOffTool) attempted.clear();
+    }
+
+    function schedule() {
+      if (!frame) frame = requestAnimationFrame(reconcile);
+    }
+
+    const observer = new MutationObserver(records => {
+      if (playground.test(location.pathname) && (!settings?.isConnected ||
+          !context.startsWith(`${location.pathname}${location.search}|`) ||
+          records.some(({ target }) => settings.contains(target)))) schedule();
+    });
+    observer.observe(document, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["aria-checked", "disabled", "aria-disabled"],
+    });
+    document.addEventListener("click", event => {
+      if (event.isTrusted && event.target instanceof Element && settings?.contains(event.target)) {
+        attempted.clear();
+        schedule();
+      }
+    }, true);
+    window.addEventListener("popstate", schedule);
+    window.navigation?.addEventListener("currententrychange", schedule);
+    schedule();
   }
 
   function boot() {
